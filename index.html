@@ -50,6 +50,17 @@
   .score.s5, .score.s4 { background: var(--top); } .score.s3 { background: var(--mid); }
   .score small { font-size: 11px; font-weight: 600; opacity: .85; }
   .missing { font-size: 13px; color: var(--muted); margin-top: 3px; }
+  .todo { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); cursor: pointer; }
+  .todo:first-of-type { border-top: 0; }
+  .todo .ic { flex: none; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 14px; background: var(--chip); }
+  .week { display: flex; gap: 5px; } .week div { flex: 1; text-align: center; padding: 7px 0; border-radius: 10px; background: var(--chip); font-size: 11px; color: var(--muted); }
+  .week b { display: block; font-size: 16px; color: var(--ink); } .week .some { background: #fff1d6; } .week .many { background: #ffe3dc; }
+  @media (prefers-color-scheme: dark) { .week .some { background: #45320f; } .week .many { background: #4a2219; } }
+  .funnel { display: flex; justify-content: space-between; text-align: center; font-size: 12px; color: var(--muted); }
+  .funnel b { display: block; font-size: 20px; color: var(--ink); }
+  .star h4 { margin: 10px 0 2px; font-size: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: .4px; }
+  .star p { margin: 0; font-size: 14px; line-height: 1.45; }
+  .pick { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px; margin-top: 6px; }
   .grp { font-size: 13px; font-weight: 650; color: var(--muted); margin: 16px 2px 2px; text-transform: uppercase; letter-spacing: .4px; }
   .score.none { background: var(--chip); color: var(--muted); font-size: 12px; }
   .body { min-width: 0; flex: 1; }
@@ -116,11 +127,19 @@
 <!-- App -->
 <section id="app" class="hidden">
   <header>
-    <h1 id="viewTitle">Jobs</h1>
+    <h1 id="viewTitle">Today</h1>
     <div class="sub" id="subline">Loading…</div>
   </header>
 
-  <div id="jobsView">
+  <div id="todayView">
+    <main id="today"></main>
+  </div>
+
+  <div id="vaultView" class="hidden">
+    <main id="vlist"></main>
+  </div>
+
+  <div id="jobsView" class="hidden">
     <div class="tools">
       <input id="q" class="search" type="search" placeholder="Search company, title or place">
       <div class="chips" id="statusChips"></div>
@@ -155,8 +174,10 @@
   </div>
 
   <nav>
-    <button data-view="jobs" class="on"><b>📋</b>Jobs</button>
-    <button data-view="filtered"><b>🗂️</b>Filtered out</button>
+    <button data-view="today" class="on"><b>🏠</b>Today</button>
+    <button data-view="jobs"><b>📋</b>Jobs</button>
+    <button data-view="vault"><b>🗄️</b>Vault</button>
+    <button data-view="filtered"><b>🗂️</b>Filtered</button>
     <button data-view="more"><b>⚙️</b>More</button>
   </nav>
 </section>
@@ -188,12 +209,13 @@ const OUTCOME = {
 const PLATFORM = { "": "—", cappfinity: "Cappfinity", arctic_shores: "Arctic Shores", shl: "SHL", hirevue: "HireVue", other: "Other" };
 const STATUS_FILTERS = [
   ["active", "To do", (j) => ["to_review", "applying"].includes(j.status)],
+  ["new", "New today", (j) => j.date_found === todayISO()],
   ["progress", "In progress", (j) => ["applied", "online_assessment", "video_interview", "assessment_centre", "offer"].includes(j.status)],
   ["skipped", "Skipped", (j) => j.status === "skipped"],
   ["all", "All", () => true],
 ];
 const TIER_FILTERS = [["any", "Any rating"], ["5", "5/5"], ["4", "4/5"], ["3", "3/5"], ["low", "1-2/5"]];
-const LIST_COLS = "id,job_key,company,title,location,url,stars,missing,degree_fit,drive_miles,drive_minutes,drive_place,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
+const LIST_COLS = "id,job_key,remind,company,title,location,url,stars,missing,degree_fit,drive_miles,drive_minutes,drive_place,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
 const PRIORITY_ORDER = { apply_today: 0, closing_soon: 1, standard: 2 };
 const DEGREE_ORDER = { computer_science: 0, stem: 1, any: 2, not_stated: 3 };
 const DEGREE_LABEL = { computer_science: "🎓 Asks for Computer Science", stem: "🎓 STEM degree", any: "🎓 Any degree", not_stated: "🎓 Degree subject not stated" };
@@ -218,7 +240,11 @@ const rankJobs = (rows) => rows.slice().sort((a, b) =>
   (DEGREE_ORDER[a.degree_fit] ?? 4) - (DEGREE_ORDER[b.degree_fit] ?? 4) ||
   (a.drive_minutes ?? 999) - (b.drive_minutes ?? 999));
 
-let jobs = [], filtered = [], statusFilter = "active", tierFilter = "any", reasonFilter = "all";
+let jobs = [], filtered = [], stories = [], lastRun = null, statusFilter = "active", tierFilter = "any", reasonFilter = "all";
+const todayISO = () => new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+const daysUntil = (d) => Math.round((new Date(d + "T00:00:00") - new Date(todayISO() + "T00:00:00")) / 86400000);
+const ACTIVE = ["to_review", "applying"];
+const STORY_STATUS = { not_drafted: "Not drafted", base_drafted: "Draft", needs_input: "Needs a number", ready: "Ready" };
 
 function toast(text) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = text;
@@ -262,7 +288,8 @@ async function start() {
       Your user id is<br><code>${esc(session.user.id)}</code><br><br>Ask Claude to link it (one SQL line in Supabase).</div>`;
     return;
   }
-  await Promise.all([loadJobs(), loadFiltered(), loadRun()]);
+  await Promise.all([loadJobs(), loadFiltered(), loadRun(), loadStories()]);
+  showView("today");
   const key = new URLSearchParams(location.search).get("key");
   if (key) {
     const j = jobs.find((x) => x.job_key === key);
@@ -283,6 +310,7 @@ async function loadFiltered() {
 async function loadRun() {
   const { data } = await sb.from("run_log").select("run_at,ok,fetched,new_jobs,filtered,scored").order("run_at", { ascending: false }).limit(1);
   const r = data && data[0];
+  lastRun = r || null;
   if (r) $("lastRun").textContent = `${new Date(r.run_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} · ${r.ok ? "OK" : "had problems"} · ${r.fetched} fetched, ${r.new_jobs} new, ${r.scored} scored, ${r.filtered} filtered out`;
 }
 
@@ -372,6 +400,7 @@ async function openJob(id) {
       <span class="pill">Found ${fmtDate(j.date_found)}</span></div>
     ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Open the advert ↗</a>` : ""}
 
+    <div class="box" id="prep"><h3>Prepare</h3><div class="meta">Loading…</div></div>
     ${j.missing ? `<div class="box"><h3>What's missing for 5/5</h3><div>${esc(j.missing)}</div></div>` : ""}
     ${j.summary ? `<div class="box"><h3>Summary</h3><div>${esc(j.summary)}</div></div>` : ""}
     ${j.drive_minutes != null ? `<div class="meta">🚗 About ${esc(driveLabel(j.drive_miles, j.drive_minutes))} from Oldham to ${esc(j.drive_place)} (no traffic, so allow longer at rush hour)</div>` : ""}
@@ -388,6 +417,8 @@ async function openJob(id) {
         <div><label class="f">Assessment platform</label><select id="pf">${opts(PLATFORM, j.assessment_platform)}</select></div>
         <div><label class="f">Outcome</label><select id="oc">${opts(OUTCOME, j.outcome)}</select></div>
       </div>
+      <label class="f" style="display:flex;justify-content:space-between;align-items:center">Remind me before the deadline
+        <input type="checkbox" id="rm" ${j.remind !== false ? "checked" : ""} style="width:22px;height:22px"></label>
       <label class="f">Notes / lessons learned</label><textarea id="ll">${esc(j.lessons_learned || "")}</textarea>
       ${j.submitted_on ? `<div class="meta" style="margin-top:6px">Applied on ${fmtDate(j.submitted_on)}</div>` : ""}
       <button class="btn" id="save">Save</button>
@@ -399,15 +430,16 @@ async function openJob(id) {
   $("sheet").classList.remove("hidden"); $("sheet").scrollTop = 0;
   document.body.style.overflow = "hidden";
   $("back").onclick = closeJob;
+  renderPrep(id);
   const save = async (patch, msg) => {
     const { error } = await sb.from("jobs").update(patch).eq("id", id);
     if (error) return toast("Couldn't save: " + error.message);
     Object.assign(jobs.find((x) => x.id === id) || {}, patch);
-    toast(msg); closeJob(); renderJobs();
+    toast(msg); closeJob(); renderJobs(); if (!$("todayView").classList.contains("hidden")) renderToday();
   };
   $("save").onclick = () => save({
     status: $("st").value, assessment_platform: $("pf").value || null, outcome: $("oc").value || null,
-    lessons_learned: $("ll").value.trim() || null,
+    lessons_learned: $("ll").value.trim() || null, remind: $("rm").checked,
   }, "Saved");
   if ($("skip")) $("skip").onclick = () => save({ status: "skipped" }, "Skipped");
 }
@@ -416,19 +448,153 @@ function closeJob() {
   if (location.search) history.replaceState(null, "", location.pathname);
 }
 
+// ---------------------------------------------------------------- today
+function renderToday() {
+  const t = todayISO();
+  const fresh = jobs.filter((j) => j.date_found === t);
+  const good = fresh.filter((j) => (j.stars ?? 0) >= 4).length;
+  const soon = jobs.filter((j) => ACTIVE.includes(j.status) && j.deadline && daysUntil(j.deadline) >= 0 && daysUntil(j.deadline) <= 7)
+    .sort((a, b) => a.deadline.localeCompare(b.deadline));
+  const applying = jobs.filter((j) => j.status === "applying" && !soon.includes(j));
+  const tests = jobs.filter((j) => ["online_assessment", "video_interview", "assessment_centre"].includes(j.status));
+  const storyGaps = stories.filter((x) => x.status !== "ready");
+  const todos = [
+    ...soon.map((j) => ({ ic: "⏰", id: j.id, t: `<b>${esc(j.company)}</b> closes ${daysUntil(j.deadline) === 0 ? "today" : daysUntil(j.deadline) === 1 ? "tomorrow" : "in " + daysUntil(j.deadline) + " days"}`, s: `${esc(j.title)} · ${esc(STATUS[j.status])}` })),
+    ...tests.map((j) => ({ ic: "📝", id: j.id, t: `<b>${esc(j.company)}</b>: ${esc(STATUS[j.status])}`, s: "Open it for prep and your tailored stories" })),
+    ...applying.map((j) => ({ ic: "✍️", id: j.id, t: `Finish <b>${esc(j.company)}</b>`, s: esc(j.title) })),
+    ...storyGaps.slice(0, 2).map((x) => ({ ic: "🗄️", story: x.id, t: `Improve “${esc(x.title)}”`, s: esc(x.missing_details || STORY_STATUS[x.status]) })),
+  ].slice(0, 8);
+  const week = [...Array(7)].map((_, i) => {
+    const d = new Date(t + "T00:00:00"); d.setDate(d.getDate() + i);
+    const iso = d.toLocaleDateString("en-CA");
+    const n = jobs.filter((j) => ACTIVE.includes(j.status) && j.deadline === iso).length;
+    return `<div class="${n > 1 ? "many" : n ? "some" : ""}">${d.toLocaleDateString("en-GB", { weekday: "short" })}<b>${n}</b></div>`;
+  }).join("");
+  const count = (st) => jobs.filter((j) => st.includes(j.status)).length;
+  $("subline").textContent = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })
+    + (lastRun ? ` · last run ${new Date(lastRun.run_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : "");
+  $("today").innerHTML = `
+    <div class="box"><div class="row" style="align-items:center">
+      <div><div style="font-size:26px;font-weight:700">${fresh.length} new role${fresh.length === 1 ? "" : "s"}</div>
+      <div class="meta">today · ${good} rated 4/5 or more</div></div>
+      <button class="btn" id="seeNew" style="flex:none;width:auto;padding:11px 16px;margin:0">Review</button></div></div>
+    <div class="box"><h3>Do next</h3>${todos.length ? todos.map((x, i) => `<div class="todo" data-i="${i}"><div class="ic">${x.ic}</div><div><div style="font-size:14px">${x.t}</div><div class="meta">${x.s}</div></div></div>`).join("") : `<div class="meta">Nothing urgent. Review today's new roles.</div>`}</div>
+    <div class="box"><h3>Deadlines this week</h3><div class="week">${week}</div></div>
+    <div class="box"><h3>Your applications</h3><div class="funnel">
+      <div><b>${count(["applying"])}</b>Applying</div><div><b>${count(["applied"])}</b>Applied</div>
+      <div><b>${count(["online_assessment"])}</b>Tests</div><div><b>${count(["video_interview"])}</b>Video</div>
+      <div><b>${count(["assessment_centre"])}</b>AC</div><div><b>${count(["offer"])}</b>Offer</div></div></div>`;
+  $("seeNew").onclick = () => { statusFilter = "new"; showView("jobs"); };
+  $("today").querySelectorAll(".todo").forEach((el) => el.onclick = () => {
+    const x = todos[+el.dataset.i];
+    if (x.id) openJob(x.id); else openStory(x.story);
+  });
+}
+
+// ---------------------------------------------------------------- vault
+async function loadStories() {
+  const { data } = await sb.from("star_stories").select("*").order("title");
+  stories = data || [];
+}
+function renderVault() {
+  const ready = stories.filter((x) => x.status === "ready").length;
+  $("subline").textContent = `${stories.length} STAR stories · ${ready} ready`;
+  const pillFor = (st) => st === "ready" ? `<span class="pill" style="background:#dcf3e7;color:#0f6a40">Ready</span>`
+    : st === "needs_input" ? `<span class="pill soon">Needs a number</span>` : `<span class="pill">${esc(STORY_STATUS[st] || st)}</span>`;
+  $("vlist").innerHTML = stories.map((x) => `<div class="card" data-id="${x.id}" style="display:block">
+      <div style="display:flex;justify-content:space-between;gap:8px"><div class="title">${esc(x.title)}</div>${pillFor(x.status)}</div>
+      <div class="meta">From: ${esc(x.cv_source || "")}</div>
+      <div>${(x.competency || []).map((c) => `<span class="pill">${esc(c)}</span>`).join("")}</div></div>`).join("")
+    + `<button class="btn ghost" id="addStory">+ Add a story</button>
+       <div class="meta" style="margin-top:10px">Still worth adding: a story about a mistake you learned from, and one about persuading someone. These come up a lot in graduate interviews.</div>`;
+  $("vlist").querySelectorAll(".card").forEach((c) => c.onclick = () => openStory(c.dataset.id));
+  $("addStory").onclick = () => openStory(null);
+}
+function openStory(id) {
+  const x = stories.find((y) => y.id === id) || { title: "", competency: [], cv_source: "", status: "base_drafted" };
+  const field = (k, label, rows = 3) => `<label class="f" for="st_${k}">${label}</label><textarea id="st_${k}" rows="${rows}">${esc(x[k] || "")}</textarea>`;
+  const opts = Object.entries(STORY_STATUS).map(([k, v]) => `<option value="${k}" ${k === x.status ? "selected" : ""}>${v}</option>`).join("");
+  $("sheetInner").innerHTML = `<button class="back" id="back">‹ Back</button>
+    <h2>${id ? "Edit story" : "New story"}</h2>
+    <div class="box">
+      <label class="f" for="st_title">Title</label><input class="t" id="st_title" value="${esc(x.title)}">
+      <label class="f" for="st_comp">Competencies (comma separated)</label><input class="t" id="st_comp" value="${esc((x.competency || []).join(", "))}">
+      <label class="f" for="st_src">Where it's from</label><input class="t" id="st_src" value="${esc(x.cv_source || "")}">
+      ${field("situation", "Situation")}${field("task", "Task", 2)}${field("action", "Action", 4)}${field("result", "Result", 3)}
+      ${field("numbers", "Numbers you can quote", 2)}${field("missing_details", "Still to add", 2)}
+      <label class="f" for="st_status">Status</label><select id="st_status">${opts}</select>
+      <button class="btn" id="saveStory">Save</button></div>`;
+  $("sheet").classList.remove("hidden"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
+  $("back").onclick = closeJob;
+  $("saveStory").onclick = async () => {
+    const row = { title: $("st_title").value.trim(), competency: $("st_comp").value.split(",").map((c) => c.trim()).filter(Boolean),
+      cv_source: $("st_src").value.trim() || null, status: $("st_status").value, updated_at: new Date().toISOString() };
+    ["situation", "task", "action", "result", "numbers", "missing_details"].forEach((k) => row[k] = $("st_" + k).value.trim() || null);
+    if (!row.title) return toast("Give it a title");
+    const q = id ? sb.from("star_stories").update(row).eq("id", id) : sb.from("star_stories").insert(row);
+    const { error } = await q;
+    if (error) return toast("Couldn't save: " + error.message);
+    await loadStories(); closeJob(); renderVault(); toast("Saved");
+  };
+}
+
+// ---------------------------------------------------------------- tailoring (in a job)
+async function renderPrep(jobId) {
+  const { data } = await sb.from("job_stories").select("story_id,state,tailored,created_at,star_stories(title)").eq("job_id", jobId);
+  const rows = data || [];
+  const done = rows.map((r) => {
+    if (r.state === "requested") return `<div class="flag">⏳ <b>${esc(r.star_stories?.title)}</b>: being tailored. Ready within about 2 hours.</div>`;
+    if (r.state === "failed") return `<div class="flag">⚠️ <b>${esc(r.star_stories?.title)}</b>: tailoring failed. <a href="#" data-retry="${r.story_id}">Try again</a></div>`;
+    const t = r.tailored || {};
+    return `<div class="flag star"><b>${esc(r.star_stories?.title)}</b>
+      ${(t.matched_skills || []).map((m) => `<span class="pill">${esc(m)}</span>`).join("")}
+      <h4>Situation</h4><p>${esc(t.situation)}</p><h4>Task</h4><p>${esc(t.task)}</p>
+      <h4>Action</h4><p>${esc(t.action)}</p><h4>Result</h4><p>${esc(t.result)}</p>
+      ${t.tip ? `<div class="ev">Tip: ${esc(t.tip)}</div>` : ""}
+      <button class="btn ghost" data-copy="${r.story_id}">Copy</button></div>`;
+  }).join("");
+  const used = new Set(rows.map((r) => r.story_id));
+  const choices = stories.filter((x) => !used.has(x.id));
+  $("prep").innerHTML = `<h3>Prepare</h3>${done || `<div class="meta">Tailor a STAR story from your Vault to this role. Only the story and the advert are sent to the AI.</div>`}
+    ${choices.length ? `<button class="btn ghost" id="tailorBtn">Tailor a STAR story</button><div id="pickList" class="hidden">${choices.map((x) => `<button class="pick" data-story="${x.id}"><b>${esc(x.title)}</b><div class="meta">${esc((x.competency || []).join(" · "))}</div></button>`).join("")}</div>` : ""}`;
+  if ($("tailorBtn")) $("tailorBtn").onclick = () => $("pickList").classList.toggle("hidden");
+  $("prep").querySelectorAll("[data-story]").forEach((b) => b.onclick = async () => {
+    const { error } = await sb.from("job_stories").insert({ job_id: jobId, story_id: b.dataset.story });
+    if (error) return toast("Couldn't request: " + error.message);
+    toast("Requested. It'll be ready within about 2 hours"); renderPrep(jobId);
+  });
+  $("prep").querySelectorAll("[data-retry]").forEach((a) => a.onclick = async (e) => {
+    e.preventDefault();
+    await sb.from("job_stories").update({ state: "requested" }).eq("job_id", jobId).eq("story_id", a.dataset.retry);
+    renderPrep(jobId);
+  });
+  $("prep").querySelectorAll("[data-copy]").forEach((b) => b.onclick = async () => {
+    const t = (rows.find((r) => r.story_id === b.dataset.copy) || {}).tailored || {};
+    const text = `Situation: ${t.situation}\nTask: ${t.task}\nAction: ${t.action}\nResult: ${t.result}`;
+    try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Couldn't copy on this device"); }
+  });
+}
+
 // ---------------------------------------------------------------- nav
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
-  const v = b.dataset.view;
+  showView(b.dataset.view);
+});
+function showView(v) {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
+  $("todayView").classList.toggle("hidden", v !== "today");
+  $("vaultView").classList.toggle("hidden", v !== "vault");
   $("jobsView").classList.toggle("hidden", v !== "jobs");
   $("filteredView").classList.toggle("hidden", v !== "filtered");
   $("moreView").classList.toggle("hidden", v !== "more");
-  $("viewTitle").textContent = { jobs: "Jobs", filtered: "Filtered out", more: "More" }[v];
+  $("viewTitle").textContent = { today: "Today", jobs: "Jobs", vault: "Master Vault", filtered: "Filtered out", more: "More" }[v];
+  if (v === "today") renderToday();
+  if (v === "vault") renderVault();
   if (v === "jobs") renderJobs();
   if (v === "filtered") $("subline").textContent = `${filtered.length} left out · grouped by reason · cleared after 30 days`;
   if (v === "more") $("subline").textContent = "Settings";
   window.scrollTo(0, 0);
-});
+}
 
 sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
