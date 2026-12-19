@@ -61,6 +61,21 @@
   .star h4 { margin: 10px 0 2px; font-size: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: .4px; }
   .star p { margin: 0; font-size: 14px; line-height: 1.45; }
   .pick { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px; margin-top: 6px; }
+  .swipe { position: relative; margin: 8px 0; border-radius: var(--radius); overflow: hidden; }
+  .swipe .card { margin: 0; position: relative; touch-action: pan-y; transition: transform .18s ease; }
+  .swipe .card.dragging { transition: none; }
+  .swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between;
+              padding: 0 20px; font-weight: 650; color: #fff; background: #127a4a; }
+  .swipe-bg.left { background: #6b7280; }
+  .swipe-bg { opacity: 0; } .swipe-bg.right, .swipe-bg.left { opacity: 1; }
+  .swipe-bg span { opacity: 0; } .swipe-bg.right .r, .swipe-bg.left .l { opacity: 1; }
+  .hint { font-size: 12px; color: var(--muted); margin: 4px 2px 0; }
+  .toast { display: flex; align-items: center; white-space: nowrap; }
+  .toast button { margin-left: 10px; border: 0; background: none; color: #8fb3ff; font-weight: 700; }
+  .bar { flex: 1; height: 12px; background: var(--chip); border-radius: 6px; overflow: hidden; }
+  .bar i { display: block; height: 12px; background: var(--accent); border-radius: 6px; }
+  .stage { display: flex; align-items: center; gap: 10px; font-size: 14px; margin: 8px 0; }
+  .stage span:first-child { width: 128px; }
   .grp { font-size: 13px; font-weight: 650; color: var(--muted); margin: 16px 2px 2px; text-transform: uppercase; letter-spacing: .4px; }
   .score.none { background: var(--chip); color: var(--muted); font-size: 12px; }
   .body { min-width: 0; flex: 1; }
@@ -154,8 +169,13 @@
     <main id="flist"></main>
   </div>
 
+  <div id="pipeView" class="hidden">
+    <main id="pipe"></main>
+  </div>
+
   <div id="moreView" class="hidden">
     <main>
+      <button class="btn ghost" id="openFiltered" style="margin-top:4px">🗂️ Filtered out roles</button>
       <div class="box">
         <h3>Account</h3>
         <div id="who" class="meta"></div>
@@ -177,7 +197,7 @@
     <button data-view="today" class="on"><b>🏠</b>Today</button>
     <button data-view="jobs"><b>📋</b>Jobs</button>
     <button data-view="vault"><b>🗄️</b>Vault</button>
-    <button data-view="filtered"><b>🗂️</b>Filtered</button>
+    <button data-view="pipe"><b>📊</b>Pipeline</button>
     <button data-view="more"><b>⚙️</b>More</button>
   </nav>
 </section>
@@ -215,7 +235,7 @@ const STATUS_FILTERS = [
   ["all", "All", () => true],
 ];
 const TIER_FILTERS = [["any", "Any rating"], ["5", "5/5"], ["4", "4/5"], ["3", "3/5"], ["low", "1-2/5"]];
-const LIST_COLS = "id,job_key,remind,company,title,location,url,stars,missing,degree_fit,drive_miles,drive_minutes,drive_place,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
+const LIST_COLS = "id,job_key,remind,outcome,submitted_on,status_changed_at,company,title,location,url,stars,missing,degree_fit,drive_miles,drive_minutes,drive_place,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
 const PRIORITY_ORDER = { apply_today: 0, closing_soon: 1, standard: 2 };
 const DEGREE_ORDER = { computer_science: 0, stem: 1, any: 2, not_stated: 3 };
 const DEGREE_LABEL = { computer_science: "🎓 Asks for Computer Science", stem: "🎓 STEM degree", any: "🎓 Any degree", not_stated: "🎓 Degree subject not stated" };
@@ -246,9 +266,11 @@ const daysUntil = (d) => Math.round((new Date(d + "T00:00:00") - new Date(todayI
 const ACTIVE = ["to_review", "applying"];
 const STORY_STATUS = { not_drafted: "Not drafted", base_drafted: "Draft", needs_input: "Needs a number", ready: "Ready" };
 
-function toast(text) {
+function toast(text, undo) {
+  document.querySelectorAll(".toast").forEach((x) => x.remove());
   const t = document.createElement("div"); t.className = "toast"; t.textContent = text;
-  document.body.appendChild(t); setTimeout(() => t.remove(), 2200);
+  if (undo) { const b = document.createElement("button"); b.textContent = "Undo"; b.onclick = () => { t.remove(); undo(); }; t.appendChild(b); }
+  document.body.appendChild(t); setTimeout(() => t.remove(), undo ? 5000 : 2200);
 }
 const fmtDate = (d) => d ? new Date(d + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
 
@@ -331,8 +353,61 @@ function renderJobs() {
     .filter((j) => !q || `${j.company} ${j.title} ${j.location || ""}`.toLowerCase().includes(q));
   const top = jobs.filter((j) => (j.stars ?? 0) >= 4 && ["to_review", "applying"].includes(j.status)).length;
   $("subline").textContent = `${jobs.length} jobs · ${top} rated 4-5/5 to do`;
-  $("list").innerHTML = rows.length ? rows.map(card).join("") : `<div class="empty">Nothing here.</div>`;
-  $("list").querySelectorAll(".card").forEach((c) => c.onclick = () => openJob(c.dataset.id));
+  $("list").innerHTML = rows.length
+    ? rows.map((j) => `<div class="swipe"><div class="swipe-bg"><span class="r">✓ Applying</span><span class="l">Skip ✕</span></div>${card(j)}</div>`).join("")
+      + `<p class="hint">Swipe a card right to mark it Applying, or left to Skip.</p>`
+    : `<div class="empty">Nothing here.</div>`;
+  $("list").querySelectorAll(".swipe").forEach(addSwipe);
+}
+
+async function setStatus(id, status, label) {
+  const j = jobs.find((x) => x.id === id); if (!j) return;
+  const before = j.status;
+  const { error } = await sb.from("jobs").update({ status }).eq("id", id);
+  if (error) { toast("Couldn't save: " + error.message); return renderJobs(); }
+  j.status = status; renderJobs();
+  toast(`${label}: ${j.company}`, async () => {
+    const { error: e2 } = await sb.from("jobs").update({ status: before }).eq("id", id);
+    if (!e2) { j.status = before; renderJobs(); }
+  });
+}
+
+function addSwipe(wrap) {
+  const c = wrap.querySelector(".card"), bg = wrap.querySelector(".swipe-bg"), id = c.dataset.id;
+  let x0 = null, y0 = 0, dx = 0, horizontal = null;
+  const start = (x, y) => { x0 = x; y0 = y; dx = 0; horizontal = null; c.classList.add("dragging"); };
+  const move = (x, y, e) => {
+    if (x0 === null) return;
+    const ddx = x - x0, ddy = y - y0;
+    if (horizontal === null && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) horizontal = Math.abs(ddx) > Math.abs(ddy);
+    if (!horizontal) return;
+    if (e.cancelable) e.preventDefault();
+    dx = ddx; c.style.transform = `translateX(${dx}px)`;
+    bg.className = "swipe-bg " + (dx > 0 ? "right" : "left");
+  };
+  const end = () => {
+    if (x0 === null) return;
+    c.classList.remove("dragging"); x0 = null;
+    if (horizontal && dx > 90) {
+      c.style.transform = "translateX(110%)";
+      setTimeout(() => setStatus(id, "applying", "Marked Applying"), 160);
+    } else if (horizontal && dx < -90) {
+      c.style.transform = "translateX(-110%)";
+      setTimeout(() => setStatus(id, "skipped", "Skipped"), 160);
+    } else {
+      c.style.transform = ""; setTimeout(() => { bg.className = "swipe-bg"; }, 180);
+      if (horizontal === null) openJob(id);          // a tap, not a scroll
+    }
+  };
+  c.addEventListener("touchstart", (e) => start(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+  c.addEventListener("touchmove", (e) => move(e.touches[0].clientX, e.touches[0].clientY, e), { passive: false });
+  c.addEventListener("touchend", (e) => { e.preventDefault(); end(); });
+  c.addEventListener("touchcancel", () => { x0 = null; c.style.transform = ""; c.classList.remove("dragging"); });
+  c.addEventListener("mousedown", (e) => start(e.clientX, e.clientY));
+  c.addEventListener("mousemove", (e) => move(e.clientX, e.clientY, e));
+  c.addEventListener("mouseup", end);
+  c.addEventListener("mouseleave", () => { if (x0 !== null) end(); });
+  c.addEventListener("keydown", (e) => { if (e.key === "Enter") openJob(id); });
 }
 function card(j) {
   const score = j.stars == null ? `<div class="score none">${j.score_state === "failed" ? "error" : "soon"}</div>`
@@ -343,7 +418,7 @@ function card(j) {
   if (j.deadline) pills.push(`<span class="pill">Closes ${fmtDate(j.deadline)}</span>`);
   if (j.degree_fit === "computer_science") pills.push(`<span class="pill">🎓 CS degree</span>`);
   if (j.status !== "to_review") pills.push(`<span class="pill">${esc(STATUS[j.status])}</span>`);
-  return `<div class="card" data-id="${j.id}">${score}<div class="body">
+  return `<div class="card" data-id="${j.id}" tabindex="0" role="button">${score}<div class="body">
     <div class="title">${esc(j.title)}</div>
     <div class="meta">${esc(j.company)}${j.location ? " · " + placeWithDrive(j) : ""}</div>
     <div class="flags">${esc(j.red_flag_line || (j.score_state === "scored" ? "✅ No red flags" : ""))}</div>
@@ -435,7 +510,7 @@ async function openJob(id) {
     const { error } = await sb.from("jobs").update(patch).eq("id", id);
     if (error) return toast("Couldn't save: " + error.message);
     Object.assign(jobs.find((x) => x.id === id) || {}, patch);
-    toast(msg); closeJob(); renderJobs(); if (!$("todayView").classList.contains("hidden")) renderToday();
+    toast(msg); closeJob(); renderJobs(); if (!$("todayView").classList.contains("hidden")) renderToday(); if (!$("pipeView").classList.contains("hidden")) renderPipe();
   };
   $("save").onclick = () => save({
     status: $("st").value, assessment_platform: $("pf").value || null, outcome: $("oc").value || null,
@@ -489,6 +564,33 @@ function renderToday() {
     const x = todos[+el.dataset.i];
     if (x.id) openJob(x.id); else openStory(x.story);
   });
+}
+
+// ---------------------------------------------------------------- pipeline
+const PIPE = [["applying", "Applying"], ["applied", "Applied"], ["online_assessment", "Online test"],
+  ["video_interview", "Video interview"], ["assessment_centre", "Assessment centre"], ["offer", "Offer"]];
+const REJECT = { rejected_cv: "CV / application", rejected_sjt_game: "Situational test or game", rejected_numerical_verbal: "Numerical / verbal test",
+  rejected_video: "Video interview", rejected_ac: "Assessment centre" };
+function renderPipe() {
+  const max = Math.max(1, ...PIPE.map(([k]) => jobs.filter((j) => j.status === k).length));
+  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  const appliedWeek = jobs.filter((j) => j.submitted_on && j.submitted_on >= weekAgo).length;
+  const rejects = jobs.filter((j) => REJECT[j.outcome]);
+  const byStage = {}; rejects.forEach((j) => byStage[j.outcome] = (byStage[j.outcome] || 0) + 1);
+  const worst = Object.entries(byStage).sort((a, b) => b[1] - a[1])[0];
+  const active = jobs.filter((j) => PIPE.some(([k]) => k === j.status && k !== "applying"))
+    .sort((a, b) => PIPE.findIndex(([k]) => k === b.status) - PIPE.findIndex(([k]) => k === a.status));
+  $("subline").textContent = `This week: ${appliedWeek} applied · ${rejects.length} rejection${rejects.length === 1 ? "" : "s"} so far`;
+  $("pipe").innerHTML = `
+    <div class="box"><h3>Where each application is</h3>${PIPE.map(([k, l]) => { const n = jobs.filter((j) => j.status === k).length;
+      return `<div class="stage"><span>${l}</span><div class="bar"><i style="width:${n / max * 100}%"></i></div><b>${n}</b></div>`; }).join("")}</div>
+    <div class="box"><h3>Where you drop out</h3>${worst
+      ? `<div>Most rejections so far come at the <b>${esc(REJECT[worst[0]])}</b> stage (${worst[1]} of ${rejects.length}).</div>
+         <div class="meta" style="margin-top:6px">${Object.entries(byStage).map(([k, n]) => `${esc(REJECT[k])}: ${n}`).join(" · ")}</div>`
+      : `<div class="meta">No rejections recorded yet. When one comes in, open the job and set its Outcome, and this will show where to focus your practice.</div>`}</div>
+    <div class="box"><h3>In progress</h3>${active.length ? active.map((j) => `<div class="todo" data-id="${j.id}"><div style="flex:1"><b>${esc(j.company)}</b><div class="meta">${esc(j.title)}</div></div><span class="pill">${esc(STATUS[j.status])}</span></div>`).join("")
+      : `<div class="meta">Nothing submitted yet. Mark a job Applied once you've sent it.</div>`}</div>`;
+  $("pipe").querySelectorAll("[data-id]").forEach((el) => el.onclick = () => openJob(el.dataset.id));
 }
 
 // ---------------------------------------------------------------- vault
@@ -583,11 +685,13 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
 function showView(v) {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   $("todayView").classList.toggle("hidden", v !== "today");
+  $("pipeView").classList.toggle("hidden", v !== "pipe");
   $("vaultView").classList.toggle("hidden", v !== "vault");
   $("jobsView").classList.toggle("hidden", v !== "jobs");
   $("filteredView").classList.toggle("hidden", v !== "filtered");
   $("moreView").classList.toggle("hidden", v !== "more");
-  $("viewTitle").textContent = { today: "Today", jobs: "Jobs", vault: "Master Vault", filtered: "Filtered out", more: "More" }[v];
+  $("viewTitle").textContent = { today: "Today", jobs: "Jobs", vault: "Master Vault", pipe: "Pipeline", filtered: "Filtered out", more: "More" }[v];
+  if (v === "pipe") renderPipe();
   if (v === "today") renderToday();
   if (v === "vault") renderVault();
   if (v === "jobs") renderJobs();
@@ -596,6 +700,7 @@ function showView(v) {
   window.scrollTo(0, 0);
 }
 
+$("openFiltered").onclick = () => showView("filtered");
 sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 start();
