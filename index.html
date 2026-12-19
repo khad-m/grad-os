@@ -2,7 +2,7 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Grad Scheme OS</title>
 <meta name="theme-color" content="#14213d">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -25,7 +25,20 @@
             --bad: #ff6b76; --chip: #262a35; }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; touch-action: pan-x pan-y; overscroll-behavior-y: contain; }
+  input, select, textarea { font-size: 16px !important; }   /* stops iOS zooming in when a box is tapped */
+  button, a, .card { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .ptr { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 64px); transform: translate(-50%, -80px); z-index: 7;
+         background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px;
+         font-size: 13px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,.12); transition: transform .15s, opacity .15s; pointer-events: none; opacity: 0; }
+  .ptr.show { opacity: 1; }
+  .ptr.spin::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
+         border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: rot .7s linear infinite; }
+  @keyframes rot { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .ptr.spin::before { animation: none; } }
+  .quick { display: flex; gap: 8px; margin-top: 8px; }
+  .quick a, .quick button { flex: 1; text-align: center; border: 0; border-radius: 10px; padding: 9px; font-size: 14px; font-weight: 600; text-decoration: none; }
+  .quick a { background: var(--accent); color: #fff; } .quick button { background: var(--chip); color: var(--ink); }
   body { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
   button, input, select, textarea { font: inherit; color: inherit; }
   a { color: var(--accent); }
@@ -210,6 +223,8 @@
   </nav>
 </section>
 
+<div class="ptr" id="ptr" aria-live="polite">Pull to refresh</div>
+
 <!-- Job detail -->
 <section id="sheet" class="sheet hidden"><div class="inner" id="sheetInner"></div></section>
 
@@ -236,7 +251,8 @@ const OUTCOME = {
 };
 const PLATFORM = { "": "—", cappfinity: "Cappfinity", arctic_shores: "Arctic Shores", shl: "SHL", hirevue: "HireVue", other: "Other" };
 const STATUS_FILTERS = [
-  ["active", "To do", (j) => ["to_review", "applying"].includes(j.status)],
+  ["active", "To review", (j) => j.status === "to_review"],
+  ["applying", "Applying", (j) => j.status === "applying"],
   ["new", "New today", (j) => j.date_found === todayISO()],
   ["progress", "In progress", (j) => ["applied", "online_assessment", "video_interview", "assessment_centre", "offer"].includes(j.status)],
   ["skipped", "Skipped", (j) => j.status === "skipped"],
@@ -361,13 +377,27 @@ function renderJobs() {
     .filter((j) => !q || `${j.company} ${j.title} ${j.location || ""}`.toLowerCase().includes(q));
   const top = jobs.filter((j) => (j.stars ?? 0) >= 4 && ["to_review", "applying"].includes(j.status)).length;
   $("subline").textContent = `${jobs.length} jobs · ${top} rated 4-5/5 to do`;
+  const empty = { active: "All sorted. Your picks are in Applying.", applying: "Nothing here yet. In To review, swipe a role right to add it." }[statusFilter] || "Nothing here.";
   $("list").innerHTML = rows.length
-    ? rows.map((j) => `<div class="swipe"><div class="swipe-bg"><span class="r">✓ Applying</span><span class="l">Skip ✕</span></div>${card(j)}</div>`).join("")
-      + `<p class="hint">Swipe a card right to mark it Applying, or left to Skip.</p>`
-    : `<div class="empty">Nothing here.</div>`;
+    ? rows.map((j) => { const a = SWIPE[j.status] || {};
+        return `<div class="swipe"><div class="swipe-bg"><span class="r">${a.right ? esc(a.right[1]) : ""}</span><span class="l">${a.left ? esc(a.left[1]) : ""}</span></div>${card(j)}</div>`; }).join("")
+      + `<p class="hint">${HINT[statusFilter] || "Swipe right or left on a card for quick actions."}</p>`
+    : `<div class="empty">${empty}</div>`;
   $("list").querySelectorAll(".swipe").forEach(addSwipe);
+  $("list").querySelectorAll("[data-applied]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); setStatus(b.dataset.applied, "applied", "Marked Applied"); });
 }
 
+// What a swipe does depends on where the role is: [new status, label shown behind the card, toast]
+const SWIPE = {
+  to_review: { right: ["applying", "✓ Applying", "Added to Applying"], left: ["skipped", "Skip ✕", "Skipped"] },
+  applying: { right: ["applied", "✓ Applied", "Marked Applied"], left: ["to_review", "↩ Not now", "Moved back to To review"] },
+  skipped: { right: ["to_review", "↩ Restore", "Restored"] },
+};
+const HINT = {
+  active: "Swipe right to add to your Applying list, left to Skip.",
+  applying: "Apply, then swipe right to mark Applied. Swipe left to move it back.",
+  skipped: "Swipe right to restore a role.",
+};
 async function setStatus(id, status, label) {
   const j = jobs.find((x) => x.id === id); if (!j) return;
   const before = j.status;
@@ -390,18 +420,21 @@ function addSwipe(wrap) {
     if (horizontal === null && (Math.abs(ddx) > 8 || Math.abs(ddy) > 8)) horizontal = Math.abs(ddx) > Math.abs(ddy);
     if (!horizontal) return;
     if (e.cancelable) e.preventDefault();
-    dx = ddx; c.style.transform = `translateX(${dx}px)`;
+    const act = SWIPE[(jobs.find((x) => x.id === id) || {}).status] || {};
+    dx = (ddx > 0 && !act.right) || (ddx < 0 && !act.left) ? ddx / 5 : ddx;   // resists if nothing to do
+    c.style.transform = `translateX(${dx}px)`;
     bg.className = "swipe-bg " + (dx > 0 ? "right" : "left");
   };
   const end = () => {
     if (x0 === null) return;
     c.classList.remove("dragging"); x0 = null;
-    if (horizontal && dx > 90) {
+    const act = SWIPE[(jobs.find((x) => x.id === id) || {}).status] || {};
+    if (horizontal && dx > 90 && act.right) {
       c.style.transform = "translateX(110%)";
-      setTimeout(() => setStatus(id, "applying", "Marked Applying"), 160);
-    } else if (horizontal && dx < -90) {
+      setTimeout(() => setStatus(id, act.right[0], act.right[2]), 160);
+    } else if (horizontal && dx < -90 && act.left) {
       c.style.transform = "translateX(-110%)";
-      setTimeout(() => setStatus(id, "skipped", "Skipped"), 160);
+      setTimeout(() => setStatus(id, act.left[0], act.left[2]), 160);
     } else {
       c.style.transform = ""; setTimeout(() => { bg.className = "swipe-bg"; }, 180);
       if (horizontal === null) openJob(id);          // a tap, not a scroll
@@ -409,11 +442,14 @@ function addSwipe(wrap) {
   };
   c.addEventListener("touchstart", (e) => start(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
   c.addEventListener("touchmove", (e) => move(e.touches[0].clientX, e.touches[0].clientY, e), { passive: false });
-  c.addEventListener("touchend", (e) => { e.preventDefault(); end(); });
+  c.addEventListener("touchend", (e) => {
+    if (horizontal === null && e.target.closest("a, button")) { x0 = null; c.classList.remove("dragging"); return; }   // let the link work
+    e.preventDefault(); end();
+  });
   c.addEventListener("touchcancel", () => { x0 = null; c.style.transform = ""; c.classList.remove("dragging"); });
   c.addEventListener("mousedown", (e) => start(e.clientX, e.clientY));
   c.addEventListener("mousemove", (e) => move(e.clientX, e.clientY, e));
-  c.addEventListener("mouseup", end);
+  c.addEventListener("mouseup", (e) => { if (horizontal === null && e.target.closest("a, button")) { x0 = null; return; } end(); });
   c.addEventListener("mouseleave", () => { if (x0 !== null) end(); });
   c.addEventListener("keydown", (e) => { if (e.key === "Enter") openJob(id); });
 }
@@ -431,7 +467,9 @@ function card(j) {
     <div class="meta">${esc(j.company)}${j.location ? " · " + placeWithDrive(j) : ""}</div>
     <div class="flags">${esc(j.red_flag_line || (j.score_state === "scored" ? "✅ No red flags" : ""))}</div>
     ${j.missing && !/^nothing/i.test(j.missing) ? `<div class="missing">➖ ${esc(j.missing)}</div>` : ""}
-    ${pills.join("")}</div></div>`;
+    ${pills.join("")}
+    ${j.status === "applying" ? `<div class="quick">${safeUrl(j.url) ? `<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener">Open advert ↗</a>` : ""}<button data-applied="${j.id}">✓ Applied</button></div>` : ""}
+    </div></div>`;
 }
 $("q").addEventListener("input", renderJobs);
 
@@ -538,13 +576,12 @@ function renderToday() {
   const good = fresh.filter((j) => (j.stars ?? 0) >= 4).length;
   const soon = jobs.filter((j) => ACTIVE.includes(j.status) && j.deadline && daysUntil(j.deadline) >= 0 && daysUntil(j.deadline) <= 7)
     .sort((a, b) => a.deadline.localeCompare(b.deadline));
-  const applying = jobs.filter((j) => j.status === "applying" && !soon.includes(j));
   const tests = jobs.filter((j) => ["online_assessment", "video_interview", "assessment_centre"].includes(j.status));
   const storyGaps = stories.filter((x) => x.status !== "ready");
   const todos = [
     ...soon.map((j) => ({ ic: "⏰", id: j.id, t: `<b>${esc(j.company)}</b> closes ${daysUntil(j.deadline) === 0 ? "today" : daysUntil(j.deadline) === 1 ? "tomorrow" : "in " + daysUntil(j.deadline) + " days"}`, s: `${esc(j.title)} · ${esc(STATUS[j.status])}` })),
     ...tests.map((j) => ({ ic: "📝", id: j.id, t: `<b>${esc(j.company)}</b>: ${esc(STATUS[j.status])}`, s: "Open it for prep and your tailored stories" })),
-    ...applying.map((j) => ({ ic: "✍️", id: j.id, t: `Finish <b>${esc(j.company)}</b>`, s: esc(j.title) })),
+
     ...storyGaps.slice(0, 2).map((x) => ({ ic: "🗄️", story: x.id, t: `Improve “${esc(x.title)}”`, s: esc(x.missing_details || STORY_STATUS[x.status]) })),
   ].slice(0, 8);
   const week = [...Array(7)].map((_, i) => {
@@ -561,6 +598,10 @@ function renderToday() {
       <div><div style="font-size:26px;font-weight:700">${fresh.length} new role${fresh.length === 1 ? "" : "s"}</div>
       <div class="meta">today · ${good} rated 4/5 or more</div></div>
       <button class="btn" id="seeNew" style="flex:none;width:auto;padding:11px 16px;margin:0">Review</button></div></div>
+    ${jobs.filter((j) => j.status === "applying").length ? `<div class="box"><div class="row" style="align-items:center">
+      <div><div style="font-size:20px;font-weight:700">${jobs.filter((j) => j.status === "applying").length} ready to apply</div>
+      <div class="meta">The roles you swiped right on</div></div>
+      <button class="btn" id="goApply" style="flex:none;width:auto;padding:11px 16px;margin:0">Start</button></div></div>` : ""}
     <div class="box"><h3>Do next</h3>${todos.length ? todos.map((x, i) => `<div class="todo" data-i="${i}"><div class="ic">${x.ic}</div><div><div style="font-size:14px">${x.t}</div><div class="meta">${x.s}</div></div></div>`).join("") : `<div class="meta">Nothing urgent. Review today's new roles.</div>`}</div>
     <div class="box"><h3>Deadlines this week</h3><div class="week">${week}</div></div>
     <div class="box"><h3>Your applications</h3><div class="funnel">
@@ -568,6 +609,7 @@ function renderToday() {
       <div><b>${count(["online_assessment"])}</b>Tests</div><div><b>${count(["video_interview"])}</b>Video</div>
       <div><b>${count(["assessment_centre"])}</b>AC</div><div><b>${count(["offer"])}</b>Offer</div></div></div>`;
   $("seeNew").onclick = () => { statusFilter = "new"; showView("jobs"); };
+  if ($("goApply")) $("goApply").onclick = () => { statusFilter = "applying"; tierFilter = "any"; showView("jobs"); };
   $("today").querySelectorAll(".todo").forEach((el) => el.onclick = () => {
     const x = todos[+el.dataset.i];
     if (x.id) openJob(x.id); else openStory(x.story);
@@ -754,6 +796,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   showView(b.dataset.view);
 });
 function showView(v) {
+  currentView = v;
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   $("todayView").classList.toggle("hidden", v !== "today");
   $("pipeView").classList.toggle("hidden", v !== "pipe");
@@ -772,6 +815,50 @@ function showView(v) {
 }
 
 $("openFiltered").onclick = () => showView("filtered");
+
+// ---------------------------------------------------------------- pull to refresh, no pinch zoom
+let currentView = "today";
+async function refreshAll() {
+  await Promise.all([loadJobs(), loadFiltered(), loadRun(), loadStories(), loadSettings()]);
+  showView(currentView);
+}
+(() => {
+  const ptr = $("ptr"); let y0 = null, pull = 0, busy = false;
+  const atTop = () => (window.scrollY || document.documentElement.scrollTop) <= 0;
+  document.addEventListener("touchstart", (e) => {
+    if (busy || e.touches.length !== 1 || !atTop() || !$("sheet").classList.contains("hidden") || $("app").classList.contains("hidden")) return;
+    y0 = e.touches[0].clientY; pull = 0;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (y0 === null) return;
+    pull = e.touches[0].clientY - y0;
+    if (pull <= 0) { ptr.style.transform = "translate(-50%, -80px)"; ptr.classList.remove("show"); return; }
+    const d = Math.min(pull, 120);
+    ptr.classList.toggle("show", d > 15);
+    ptr.textContent = d > 70 ? "Release to refresh" : "Pull to refresh";
+    ptr.style.transform = `translate(-50%, ${d - 70}px)`;
+  }, { passive: true });
+  document.addEventListener("touchend", async () => {
+    if (y0 === null) return;
+    const go = pull > 70; y0 = null;
+    if (!go) { ptr.style.transform = "translate(-50%, -80px)"; ptr.classList.remove("show"); return; }
+    busy = true; ptr.textContent = "Refreshing"; ptr.classList.add("spin"); ptr.style.transform = "translate(-50%, 0)";
+    try { await refreshAll(); lastLoad = Date.now(); toast("Up to date"); } catch { toast("Couldn't refresh. Check your connection"); }
+    ptr.classList.remove("spin", "show"); ptr.style.transform = "translate(-50%, -80px)"; busy = false;
+  });
+  // Coming back to the app after a while refreshes it too.
+  let lastLoad = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !busy && !$("app").classList.contains("hidden") && Date.now() - lastLoad > 60000) {
+      lastLoad = Date.now(); refreshAll().catch(() => {});
+    }
+  });
+  // iOS ignores user-scalable=no in some cases, so block pinch and double-tap zoom directly.
+  ["gesturestart", "gesturechange"].forEach((t) => document.addEventListener(t, (e) => e.preventDefault(), { passive: false }));
+  document.addEventListener("touchmove", (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  let lastTap = 0;
+  document.addEventListener("touchend", (e) => { const now = Date.now(); if (now - lastTap < 300 && !e.target.closest("input, textarea, select")) e.preventDefault(); lastTap = now; }, { passive: false });
+})();
 sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 start();
