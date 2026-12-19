@@ -108,13 +108,38 @@
   .empty { text-align: center; color: var(--muted); padding: 40px 16px; }
 
   nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--card); border-top: 1px solid var(--line);
-        padding-bottom: env(safe-area-inset-bottom); z-index: 6; }
+        padding-bottom: env(safe-area-inset-bottom); z-index: 12; }
   nav button { flex: 1; border: 0; background: none; padding: 10px 0 12px; font-size: 12px; color: var(--muted); }
   nav button b { display: block; font-size: 20px; line-height: 1.1; }
   nav button.on { color: var(--accent); font-weight: 600; }
 
-  .sheet { position: fixed; inset: 0; background: var(--bg); z-index: 10; overflow-y: auto;
-           padding: calc(12px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+  /* Job and story details open as a pop-up card that slides up over the page; the tab bar stays. */
+  .backdrop { position: fixed; inset: 0; z-index: 9; background: rgba(8, 12, 24, .45); opacity: 0;
+              transition: opacity .28s ease; pointer-events: none; }
+  .backdrop.on { opacity: 1; pointer-events: auto; }
+  .sheet { position: fixed; left: 0; right: 0; z-index: 10; top: calc(env(safe-area-inset-top) + 34px);
+           bottom: calc(62px + env(safe-area-inset-bottom)); background: var(--bg); overflow-y: auto;
+           -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+           border-radius: 18px 18px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.18);
+           padding: 0 16px 24px; transform: translateY(calc(100% + 80px));
+           transition: transform .34s cubic-bezier(.32, .72, 0, 1); }
+  .sheet.open { transform: translateY(0); }
+  .sheet.dragging { transition: none; }
+  .grab { position: sticky; top: 0; z-index: 2; background: var(--bg); margin: 0 -16px; padding: 8px 12px 6px;
+          display: flex; align-items: center; justify-content: space-between; touch-action: none; }
+  .grab::before { content: ""; position: absolute; left: 50%; top: 6px; width: 40px; height: 5px; margin-left: -20px;
+                  border-radius: 3px; background: var(--line); }
+  .grab .close { border: 0; background: var(--chip); color: var(--ink); width: 32px; height: 32px; border-radius: 50%;
+                 font-size: 16px; display: grid; place-items: center; margin-top: 8px; }
+  /* Gentle fade between tabs and lists */
+  @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .enter { animation: viewIn .26s cubic-bezier(.2, .8, .2, 1); }
+  button:active, .card:active, .chip:active, .todo:active, .pick:active { transform: scale(.98); }
+  button, .card, .chip, .todo { transition: transform .12s ease, background-color .15s ease, color .15s ease; }
+  @media (prefers-reduced-motion: reduce) {
+    .sheet, .backdrop, .swipe .card { transition: none; } .enter { animation: none; }
+    button:active, .card:active, .chip:active { transform: none; }
+  }
   .sheet .inner { max-width: 760px; margin: 0 auto; }
   .back { border: 0; background: none; color: var(--accent); font-size: 16px; padding: 6px 0; }
   .sheet h2 { margin: 6px 0 2px; font-size: 20px; line-height: 1.25; }
@@ -230,7 +255,11 @@
 <div class="ptr" id="ptr" aria-live="polite">Pull to refresh</div>
 
 <!-- Job detail -->
-<section id="sheet" class="sheet hidden"><div class="inner" id="sheetInner"></div></section>
+<div id="backdrop" class="backdrop"></div>
+<section id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="Details">
+  <div class="grab" id="grab"><span></span><button class="close" id="closeSheet" aria-label="Close">✕</button></div>
+  <div class="inner" id="sheetInner"></div>
+</section>
 
 <script type="module">
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
@@ -288,7 +317,7 @@ const rankJobs = (rows) => rows.slice().sort((a, b) =>
   (DEGREE_ORDER[a.degree_fit] ?? 4) - (DEGREE_ORDER[b.degree_fit] ?? 4) ||
   (a.drive_minutes ?? 999) - (b.drive_minutes ?? 999));
 
-let jobs = [], filtered = [], stories = [], lastRun = null, statusFilter = "active", tierFilter = "any", reasonFilter = "all";
+let listKey = "", jobs = [], filtered = [], stories = [], lastRun = null, statusFilter = "active", tierFilter = "any", reasonFilter = "all";
 const todayISO = () => new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
 const daysUntil = (d) => Math.round((new Date(d + "T00:00:00") - new Date(todayISO() + "T00:00:00")) / 86400000);
 const ACTIVE = ["to_review", "applying"];
@@ -304,7 +333,7 @@ const fmtDate = (d) => d ? new Date(d + "T00:00:00").toLocaleDateString("en-GB",
 
 // ---------------------------------------------------------------- sign in
 async function showLogin(message, isErr) {
-  $("app").classList.add("hidden"); $("sheet").classList.add("hidden"); $("login").classList.remove("hidden");
+  $("app").classList.add("hidden"); $("sheet").classList.add("hidden"); $("sheet").classList.remove("open"); $("backdrop").classList.remove("on"); $("login").classList.remove("hidden");
   $("loginMsg").textContent = message || ""; $("loginMsg").className = "msg" + (isErr ? " err" : "");
 }
 $("loginForm").addEventListener("submit", async (e) => {
@@ -388,6 +417,7 @@ function renderJobs() {
       + `<p class="hint">${HINT[statusFilter] || "Swipe right or left on a card for quick actions."}</p>`
     : `<div class="empty">${empty}</div>`;
   $("list").querySelectorAll(".swipe").forEach(addSwipe);
+  if (listKey !== `${statusFilter}|${tierFilter}`) { listKey = `${statusFilter}|${tierFilter}`; animateIn($("list")); }
   $("list").querySelectorAll("[data-applied]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); setStatus(b.dataset.applied, "applied", "Marked Applied"); });
 }
 
@@ -514,7 +544,6 @@ async function openJob(id) {
   const opts = (map, cur) => Object.entries(map).map(([k, v]) => `<option value="${k}" ${k === (cur || "") ? "selected" : ""}>${esc(v)}</option>`).join("");
   const url = safeUrl(j.url);
   $("sheetInner").innerHTML = `
-    <button class="back" id="back">‹ Back</button>
     <h2>${esc(j.title)}</h2>
     <div class="meta">${esc(j.company)}${j.location ? " · " + placeWithDrive(j) : ""}</div>
     <div>${j.stars != null ? `<span class="pill">⭐ ${j.stars}/5</span>` : `<span class="pill">Not scored yet</span>`}
@@ -552,9 +581,7 @@ async function openJob(id) {
 
     ${j.description ? `<div class="box"><h3>Advert text</h3><div class="advert">${esc(j.description)}</div></div>` : ""}
     <div class="meta">Found on: ${esc((j.sources || []).join(", "))}</div>`;
-  $("sheet").classList.remove("hidden"); $("sheet").scrollTop = 0;
-  document.body.style.overflow = "hidden";
-  $("back").onclick = closeJob;
+  openSheet();
   renderPrep(id);
   const save = async (patch, msg) => {
     const { error } = await sb.from("jobs").update(patch).eq("id", id);
@@ -568,10 +595,36 @@ async function openJob(id) {
   }, "Saved");
   if ($("skip")) $("skip").onclick = () => save({ status: "skipped" }, "Skipped");
 }
+let sheetTimer = null;
+function openSheet() {
+  const sh = $("sheet");
+  clearTimeout(sheetTimer);
+  sh.style.transform = "";
+  sh.classList.remove("hidden"); sh.scrollTop = 0;
+  void sh.offsetHeight;                                   // let the browser draw it off-screen first
+  sh.classList.add("open"); $("backdrop").classList.add("on");
+  document.body.style.overflow = "hidden";
+}
 function closeJob() {
-  $("sheet").classList.add("hidden"); document.body.style.overflow = "";
+  const sh = $("sheet");
+  sh.style.transform = "";
+  sh.classList.remove("open"); $("backdrop").classList.remove("on");
+  document.body.style.overflow = "";
+  sheetTimer = setTimeout(() => sh.classList.add("hidden"), 340);
   if (location.search) history.replaceState(null, "", location.pathname);
 }
+$("backdrop").onclick = closeJob;
+$("closeSheet").onclick = closeJob;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("sheet").classList.contains("open")) closeJob(); });
+// Drag the top bar down to close.
+(() => {
+  const g = $("grab"), sh = $("sheet"); let y0 = null, dy = 0;
+  g.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; dy = 0; sh.classList.add("dragging"); }, { passive: true });
+  g.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0);
+    sh.style.transform = `translateY(${dy}px)`; e.preventDefault(); }, { passive: false });
+  g.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; sh.classList.remove("dragging");
+    if (dy > 110) closeJob(); else sh.style.transform = ""; });
+})();
 
 // ---------------------------------------------------------------- today
 function renderToday() {
@@ -733,8 +786,7 @@ function openStory(id) {
   const x = stories.find((y) => y.id === id) || { title: "", competency: [], cv_source: "", status: "base_drafted" };
   const field = (k, label, rows = 3) => `<label class="f" for="st_${k}">${label}</label><textarea id="st_${k}" rows="${rows}">${esc(x[k] || "")}</textarea>`;
   const opts = Object.entries(STORY_STATUS).map(([k, v]) => `<option value="${k}" ${k === x.status ? "selected" : ""}>${v}</option>`).join("");
-  $("sheetInner").innerHTML = `<button class="back" id="back">‹ Back</button>
-    <h2>${id ? "Edit story" : "New story"}</h2>
+  $("sheetInner").innerHTML = `    <h2>${id ? "Edit story" : "New story"}</h2>
     <div class="box">
       <label class="f" for="st_title">Title</label><input class="t" id="st_title" value="${esc(x.title)}">
       <label class="f" for="st_comp">Competencies (comma separated)</label><input class="t" id="st_comp" value="${esc((x.competency || []).join(", "))}">
@@ -743,8 +795,7 @@ function openStory(id) {
       ${field("numbers", "Numbers you can quote", 2)}${field("missing_details", "Still to add", 2)}
       <label class="f" for="st_status">Status</label><select id="st_status">${opts}</select>
       <button class="btn" id="saveStory">Save</button></div>`;
-  $("sheet").classList.remove("hidden"); $("sheet").scrollTop = 0; document.body.style.overflow = "hidden";
-  $("back").onclick = closeJob;
+  openSheet();
   $("saveStory").onclick = async () => {
     const row = { title: $("st_title").value.trim(), competency: $("st_comp").value.split(",").map((c) => c.trim()).filter(Boolean),
       cv_source: $("st_src").value.trim() || null, status: $("st_status").value, updated_at: new Date().toISOString() };
@@ -796,10 +847,13 @@ async function renderPrep(jobId) {
 
 // ---------------------------------------------------------------- nav
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
-  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  if ($("sheet").classList.contains("open")) closeJob();
+  if (b.dataset.view === currentView) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   showView(b.dataset.view);
 });
+function animateIn(el) { if (!el) return; el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter"); }
 function showView(v) {
+  const changed = v !== currentView;
   currentView = v;
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   $("todayView").classList.toggle("hidden", v !== "today");
@@ -816,6 +870,7 @@ function showView(v) {
   if (v === "filtered") $("subline").textContent = `${filtered.length} left out · grouped by reason · cleared after 30 days`;
   if (v === "more") { $("subline").textContent = "Search settings · account"; renderMore(); }
   window.scrollTo(0, 0);
+  if (changed) animateIn($({ today: "todayView", jobs: "jobsView", vault: "vaultView", pipe: "pipeView", filtered: "filteredView", more: "moreView" }[v]));
 }
 
 $("openFiltered").onclick = () => showView("filtered");
@@ -864,7 +919,7 @@ async function refreshAll() {
   document.addEventListener("touchend", (e) => { const now = Date.now(); if (now - lastTap < 300 && !e.target.closest("input, textarea, select")) e.preventDefault(); lastTap = now; }, { passive: false });
 })();
 sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
-const APP_VERSION = "19 Dec 23:15";
+const APP_VERSION = "19 Dec 23:30";
 $("appVersion").textContent = `Updated ${APP_VERSION}`;
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch(() => {});
