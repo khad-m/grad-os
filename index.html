@@ -76,6 +76,13 @@
   .bar i { display: block; height: 12px; background: var(--accent); border-radius: 6px; }
   .stage { display: flex; align-items: center; gap: 10px; font-size: 14px; margin: 8px 0; }
   .stage span:first-child { width: 128px; }
+  .chipx { border: 0; background: var(--chip); padding: 6px 10px; border-radius: 999px; font-size: 13px; margin: 4px 4px 0 0; }
+  .chipx span { color: var(--muted); margin-left: 4px; }
+  .addrow { display: flex; gap: 8px; margin-top: 10px; } .addrow input { flex: 1; }
+  .addrow button { flex: none; border: 0; border-radius: 10px; padding: 0 14px; background: var(--accent); color: #fff; font-weight: 600; }
+  .wl { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .wl:first-child { border-top: 0; } .wl .x { border: 0; background: none; font-size: 18px; color: var(--muted); padding: 4px 8px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
   .grp { font-size: 13px; font-weight: 650; color: var(--muted); margin: 16px 2px 2px; text-transform: uppercase; letter-spacing: .4px; }
   .score.none { background: var(--chip); color: var(--muted); font-size: 12px; }
   .body { min-width: 0; flex: 1; }
@@ -175,6 +182,7 @@
 
   <div id="moreView" class="hidden">
     <main>
+      <div id="settingsBox"></div>
       <button class="btn ghost" id="openFiltered" style="margin-top:4px">🗂️ Filtered out roles</button>
       <div class="box">
         <h3>Account</h3>
@@ -310,7 +318,7 @@ async function start() {
       Your user id is<br><code>${esc(session.user.id)}</code><br><br>Ask Claude to link it (one SQL line in Supabase).</div>`;
     return;
   }
-  await Promise.all([loadJobs(), loadFiltered(), loadRun(), loadStories()]);
+  await Promise.all([loadJobs(), loadFiltered(), loadRun(), loadStories(), loadSettings()]);
   showView("today");
   const key = new URLSearchParams(location.search).get("key");
   if (key) {
@@ -593,6 +601,69 @@ function renderPipe() {
   $("pipe").querySelectorAll("[data-id]").forEach((el) => el.onclick = () => openJob(el.dataset.id));
 }
 
+// ---------------------------------------------------------------- search settings (More tab)
+let settings = { data: {}, watch: {} }, showAllExcluded = false;
+async function loadSettings() {
+  const { data } = await sb.from("app_settings").select("data,watch").eq("id", 1).maybeSingle();
+  settings = data || { data: {}, watch: {} };
+  settings.data = settings.data || {}; settings.watch = settings.watch || {};
+}
+async function saveSettings(msg = "Saved · used from the next daily run") {
+  const { error } = await sb.from("app_settings").upsert({ id: 1, data: settings.data, updated_at: new Date().toISOString() });
+  if (error) return toast("Couldn't save: " + error.message);
+  toast(msg); renderMore();
+}
+function chipList(key, label, placeholder, help, limit) {
+  const list = settings.data[key] || [];
+  const shown = limit && !showAllExcluded ? list.slice(0, limit) : list;
+  return `<div class="box"><h3>${label}</h3><div class="meta" style="margin-bottom:4px">${help}</div>
+    <div>${shown.map((x) => `<button class="chipx" data-key="${key}" data-val="${esc(x)}" aria-label="Remove ${esc(x)}">${esc(x)}<span>✕</span></button>`).join("")}
+    ${limit && list.length > limit ? `<button class="chipx" id="moreExcl">${showAllExcluded ? "Show fewer" : `Show all ${list.length}`}</button>` : ""}</div>
+    <div class="addrow"><label class="hidden" for="add_${key}">${placeholder}</label><input class="t" id="add_${key}" placeholder="${placeholder}"><button data-add="${key}">Add</button></div></div>`;
+}
+function renderMore() {
+  const d = settings.data, drive = d.max_drive_minutes || 60;
+  const wl = (d.watchlist || []).map((name) => {
+    const w = settings.watch[name];
+    const st = !w ? "Will be looked up in the next daily run"
+      : w.status === "not_found" ? "No public careers feed found. Google Jobs still covers this employer"
+      : w.error ? "Careers feed couldn't be read last run"
+      : `Checked daily · ${w.open ?? 0} open role${w.open === 1 ? "" : "s"} in the UK`;
+    return `<div class="wl"><div style="flex:1"><b>${esc(name)}</b><div class="meta">${esc(st)}</div></div>
+      <button class="x" data-unwatch="${esc(name)}" aria-label="Stop following ${esc(name)}">✕</button></div>`;
+  }).join("");
+  $("settingsBox").innerHTML = `
+    <div class="box"><h3>Maximum drive</h3>
+      <label for="maxDrive" style="display:flex;justify-content:space-between;font-size:15px"><span>From Oldham</span><b id="driveVal">${drive} min</b></label>
+      <input type="range" id="maxDrive" min="20" max="120" step="5" value="${drive}">
+      <div class="meta">Roles further than this get a ⚠️ check flag; over ${drive + 20} min is a ⛔ dealbreaker and scores lower.</div></div>
+    <div class="box"><h3>Employer watchlist</h3>
+      <div class="meta" style="margin-bottom:4px">Firms you follow are checked every day on their own careers site, so new roles show up early.</div>
+      ${wl || `<div class="meta">No employers yet.</div>`}
+      <div class="addrow"><label class="hidden" for="add_watch">Company name</label><input class="t" id="add_watch" placeholder="Company name, e.g. Auto Trader"><button id="addWatch">Follow</button></div></div>
+    ${chipList("excluded_companies", "Never show these employers", "Company name", "Defence and gambling firms are listed. Tap one to remove it.", 12)}
+    ${chipList("drop_always_title", "Never show titles containing", "Word or phrase", "Coding, internship and placement roles. Tap one to remove it.")}
+    ${chipList("agency_allowlist", "Approved agencies", "Agency name", "Other recruitment agencies are left out.")}`;
+  $("maxDrive").oninput = (e) => { $("driveVal").textContent = e.target.value + " min"; };
+  $("maxDrive").onchange = (e) => { settings.data.max_drive_minutes = +e.target.value; saveSettings(); };
+  $("addWatch").onclick = () => {
+    const v = $("add_watch").value.trim(); if (!v) return;
+    settings.data.watchlist = [...new Set([...(settings.data.watchlist || []), v])]; saveSettings(`Following ${v} · looked up in the next daily run`);
+  };
+  $("settingsBox").querySelectorAll("[data-unwatch]").forEach((b) => b.onclick = () => {
+    settings.data.watchlist = (settings.data.watchlist || []).filter((n) => n !== b.dataset.unwatch); saveSettings("Removed");
+  });
+  $("settingsBox").querySelectorAll("[data-add]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.add, v = $("add_" + k).value.trim().toLowerCase(); if (!v) return;
+    settings.data[k] = [...new Set([...(settings.data[k] || []), v])]; saveSettings();
+  });
+  $("settingsBox").querySelectorAll(".chipx[data-key]").forEach((b) => b.onclick = () => {
+    if (!confirm(`Remove “${b.dataset.val}”?`)) return;
+    settings.data[b.dataset.key] = (settings.data[b.dataset.key] || []).filter((x) => x !== b.dataset.val); saveSettings("Removed");
+  });
+  if ($("moreExcl")) $("moreExcl").onclick = () => { showAllExcluded = !showAllExcluded; renderMore(); };
+}
+
 // ---------------------------------------------------------------- vault
 async function loadStories() {
   const { data } = await sb.from("star_stories").select("*").order("title");
@@ -690,13 +761,13 @@ function showView(v) {
   $("jobsView").classList.toggle("hidden", v !== "jobs");
   $("filteredView").classList.toggle("hidden", v !== "filtered");
   $("moreView").classList.toggle("hidden", v !== "more");
-  $("viewTitle").textContent = { today: "Today", jobs: "Jobs", vault: "Master Vault", pipe: "Pipeline", filtered: "Filtered out", more: "More" }[v];
+  $("viewTitle").textContent = { today: "Today", jobs: "Jobs", vault: "Master Vault", pipe: "Pipeline", filtered: "Filtered out", more: "Settings" }[v];
   if (v === "pipe") renderPipe();
   if (v === "today") renderToday();
   if (v === "vault") renderVault();
   if (v === "jobs") renderJobs();
   if (v === "filtered") $("subline").textContent = `${filtered.length} left out · grouped by reason · cleared after 30 days`;
-  if (v === "more") $("subline").textContent = "Settings";
+  if (v === "more") { $("subline").textContent = "Search settings · account"; renderMore(); }
   window.scrollTo(0, 0);
 }
 
