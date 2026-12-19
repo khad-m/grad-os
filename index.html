@@ -203,6 +203,10 @@
         <button class="btn ghost" id="signout">Sign out</button>
       </div>
       <div class="box">
+        <h3>App version</h3>
+        <div class="meta" id="appVersion"></div>
+      </div>
+      <div class="box">
         <h3>Last run</h3>
         <div id="lastRun" class="meta">—</div>
       </div>
@@ -860,7 +864,14 @@ async function refreshAll() {
   document.addEventListener("touchend", (e) => { const now = Date.now(); if (now - lastTap < 300 && !e.target.closest("input, textarea, select")) e.preventDefault(); lastTap = now; }, { passive: false });
 })();
 sb.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") showLogin(); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+const APP_VERSION = "19 Dec 23:15";
+$("appVersion").textContent = `Updated ${APP_VERSION}`;
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => reg.update()).catch(() => {});
+  // When a new version takes over, reload once so you see it straight away.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloaded) { reloaded = true; location.reload(); } });
+}
 start();
 </script>
 </body>
