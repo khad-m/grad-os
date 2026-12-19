@@ -47,7 +47,10 @@
           display: flex; gap: 10px; border: 1px solid var(--line); cursor: pointer; }
   .score { flex: none; width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center;
            font-weight: 700; font-size: 17px; color: #fff; background: var(--low); }
-  .score.top_match { background: var(--top); } .score.worth_checking { background: var(--mid); }
+  .score.s5, .score.s4 { background: var(--top); } .score.s3 { background: var(--mid); }
+  .score small { font-size: 11px; font-weight: 600; opacity: .85; }
+  .missing { font-size: 13px; color: var(--muted); margin-top: 3px; }
+  .grp { font-size: 13px; font-weight: 650; color: var(--muted); margin: 16px 2px 2px; text-transform: uppercase; letter-spacing: .4px; }
   .score.none { background: var(--chip); color: var(--muted); font-size: 12px; }
   .body { min-width: 0; flex: 1; }
   .title { font-weight: 620; font-size: 15px; line-height: 1.3; }
@@ -127,7 +130,8 @@
   </div>
 
   <div id="filteredView" class="hidden">
-    <div class="tools"><input id="fq" class="search" type="search" placeholder="Search filtered-out roles"></div>
+    <div class="tools"><input id="fq" class="search" type="search" placeholder="Search filtered-out roles">
+      <div class="chips" id="reasonChips"></div></div>
     <main id="flist"></main>
   </div>
 
@@ -182,17 +186,39 @@ const OUTCOME = {
   rejected_ac: "Rejected at assessment centre", withdrew: "Withdrew",
 };
 const PLATFORM = { "": "—", cappfinity: "Cappfinity", arctic_shores: "Arctic Shores", shl: "SHL", hirevue: "HireVue", other: "Other" };
-const TIER = { top_match: "Top match", worth_checking: "Worth checking", low_fit: "Low fit" };
 const STATUS_FILTERS = [
   ["active", "To do", (j) => ["to_review", "applying"].includes(j.status)],
   ["progress", "In progress", (j) => ["applied", "online_assessment", "video_interview", "assessment_centre", "offer"].includes(j.status)],
   ["skipped", "Skipped", (j) => j.status === "skipped"],
   ["all", "All", () => true],
 ];
-const TIER_FILTERS = [["any", "Any fit"], ["top_match", "Top"], ["worth_checking", "Worth checking"], ["low_fit", "Low fit"]];
-const LIST_COLS = "id,job_key,company,title,location,url,match_score,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
+const TIER_FILTERS = [["any", "Any rating"], ["5", "5/5"], ["4", "4/5"], ["3", "3/5"], ["low", "1-2/5"]];
+const LIST_COLS = "id,job_key,company,title,location,url,stars,missing,degree_fit,drive_miles,drive_minutes,drive_place,fit_tier,priority,red_flag_line,red_flag_count,status,deadline,date_found,date_posted,score_state,sources";
+const PRIORITY_ORDER = { apply_today: 0, closing_soon: 1, standard: 2 };
+const DEGREE_ORDER = { computer_science: 0, stem: 1, any: 2, not_stated: 3 };
+const DEGREE_LABEL = { computer_science: "🎓 Asks for Computer Science", stem: "🎓 STEM degree", any: "🎓 Any degree", not_stated: "🎓 Degree subject not stated" };
+const REASON_GROUPS = [
+  ["intake", "Not a 2027 intake", (r) => r.startsWith("not a 2027")],
+  ["degree", "Different degree", (r) => r.startsWith("asks for a different degree")],
+  ["agency", "Agencies", (r) => r.startsWith("recruitment agency")],
+  ["sector", "Defence / gambling", (r) => r.startsWith("excluded sector")],
+  ["title", "Coding, intern or senior titles", (r) => r.startsWith("title says")],
+  ["experience", "Needs experience", (r) => /year/.test(r)],
+  ["wording", "No graduate wording", (r) => r.startsWith("no graduate")],
+  ["type", "Not your role type", (r) => r.startsWith("not one of your role types")],
+  ["other", "Other", () => true],
+];
+const groupOf = (reason) => REASON_GROUPS.find(([, , f]) => f(reason || ""))[0];
+const driveLabel = (mi, min) => mi == null || min == null ? "" : min >= 60 ? `${mi} mi · ${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m` : `${mi} mi · ${min} min`;
+const placeWithDrive = (j) => { const d = driveLabel(j.drive_miles, j.drive_minutes); return (j.location ? esc(j.location) : "") + (d ? ` <b>(${esc(d)})</b>` : ""); };
+const urgency = (j) => (j.stars ?? 0) >= 3 ? (PRIORITY_ORDER[j.priority] ?? 3) : 3;   // only 3/5+ jump the queue
+const rankJobs = (rows) => rows.slice().sort((a, b) =>
+  urgency(a) - urgency(b) ||
+  (b.stars ?? 0) - (a.stars ?? 0) ||
+  (DEGREE_ORDER[a.degree_fit] ?? 4) - (DEGREE_ORDER[b.degree_fit] ?? 4) ||
+  (a.drive_minutes ?? 999) - (b.drive_minutes ?? 999));
 
-let jobs = [], filtered = [], statusFilter = "active", tierFilter = "any";
+let jobs = [], filtered = [], statusFilter = "active", tierFilter = "any", reasonFilter = "all";
 
 function toast(text) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = text;
@@ -245,10 +271,9 @@ async function start() {
 }
 
 async function loadJobs() {
-  const { data, error } = await sb.from("jobs").select(LIST_COLS)
-    .order("priority", { ascending: true }).order("match_score", { ascending: false, nullsFirst: false }).limit(2000);
+  const { data, error } = await sb.from("jobs").select(LIST_COLS).limit(2000);
   if (error) { $("list").innerHTML = `<div class="empty">Couldn't load jobs: ${esc(error.message)}</div>`; return; }
-  jobs = data; renderJobs();
+  jobs = rankJobs(data); renderJobs();
 }
 async function loadFiltered() {
   const { data } = await sb.from("filtered_out").select("id,company,title,location,url,source,reason,restore,date_found")
@@ -274,33 +299,45 @@ function renderJobs() {
   const q = $("q").value.trim().toLowerCase();
   const sf = STATUS_FILTERS.find(([k]) => k === statusFilter)[2];
   const rows = jobs.filter(sf)
-    .filter((j) => tierFilter === "any" || j.fit_tier === tierFilter)
+    .filter((j) => tierFilter === "any" || (tierFilter === "low" ? (j.stars ?? 0) <= 2 && j.stars != null : String(j.stars) === tierFilter))
     .filter((j) => !q || `${j.company} ${j.title} ${j.location || ""}`.toLowerCase().includes(q));
-  const top = jobs.filter((j) => j.fit_tier === "top_match" && ["to_review", "applying"].includes(j.status)).length;
-  $("subline").textContent = `${jobs.length} jobs · ${top} top matches to do`;
+  const top = jobs.filter((j) => (j.stars ?? 0) >= 4 && ["to_review", "applying"].includes(j.status)).length;
+  $("subline").textContent = `${jobs.length} jobs · ${top} rated 4-5/5 to do`;
   $("list").innerHTML = rows.length ? rows.map(card).join("") : `<div class="empty">Nothing here.</div>`;
   $("list").querySelectorAll(".card").forEach((c) => c.onclick = () => openJob(c.dataset.id));
 }
 function card(j) {
-  const score = j.match_score == null ? `<div class="score none">${j.score_state === "failed" ? "error" : "soon"}</div>`
-                                      : `<div class="score ${esc(j.fit_tier)}">${j.match_score}</div>`;
+  const score = j.stars == null ? `<div class="score none">${j.score_state === "failed" ? "error" : "soon"}</div>`
+                                 : `<div class="score s${j.stars}">${j.stars}<small>/5</small></div>`;
   const pills = [];
   if (j.priority === "apply_today") pills.push(`<span class="pill hot">🔥 Apply today</span>`);
   if (j.priority === "closing_soon") pills.push(`<span class="pill soon">⏳ Closing soon</span>`);
   if (j.deadline) pills.push(`<span class="pill">Closes ${fmtDate(j.deadline)}</span>`);
+  if (j.degree_fit === "computer_science") pills.push(`<span class="pill">🎓 CS degree</span>`);
   if (j.status !== "to_review") pills.push(`<span class="pill">${esc(STATUS[j.status])}</span>`);
   return `<div class="card" data-id="${j.id}">${score}<div class="body">
     <div class="title">${esc(j.title)}</div>
-    <div class="meta">${esc(j.company)}${j.location ? " · " + esc(j.location) : ""}</div>
+    <div class="meta">${esc(j.company)}${j.location ? " · " + placeWithDrive(j) : ""}</div>
     <div class="flags">${esc(j.red_flag_line || (j.score_state === "scored" ? "✅ No red flags" : ""))}</div>
+    ${j.missing && !/^nothing/i.test(j.missing) ? `<div class="missing">➖ ${esc(j.missing)}</div>` : ""}
     ${pills.join("")}</div></div>`;
 }
 $("q").addEventListener("input", renderJobs);
 
 function renderFiltered() {
+  filtered.forEach((f) => f.group = f.group || groupOf(f.reason));
+  const counts = {}; filtered.forEach((f) => counts[f.group] = (counts[f.group] || 0) + 1);
+  chips($("reasonChips"), [["all", `All ${filtered.length}`], ...REASON_GROUPS.filter(([k]) => counts[k]).map(([k, l]) => [k, `${l} ${counts[k]}`])],
+        reasonFilter, (k) => { reasonFilter = k; renderFiltered(); });
   const q = $("fq").value.trim().toLowerCase();
-  const rows = filtered.filter((f) => !q || `${f.company} ${f.title} ${f.reason}`.toLowerCase().includes(q));
-  $("flist").innerHTML = rows.length ? rows.map((f) => `<div class="box" style="margin:8px 0">
+  const order = Object.fromEntries(REASON_GROUPS.map(([k], i) => [k, i]));
+  const rows = filtered.filter((f) => reasonFilter === "all" || f.group === reasonFilter)
+    .filter((f) => !q || `${f.company} ${f.title} ${f.reason}`.toLowerCase().includes(q))
+    .sort((a, b) => order[a.group] - order[b.group] || (b.date_found || "").localeCompare(a.date_found || ""));
+  let lastGroup = null;
+  const head = (f) => { if (f.group === lastGroup) return ""; lastGroup = f.group;
+    return `<div class="grp">${esc(REASON_GROUPS.find(([k]) => k === f.group)[1])} · ${counts[f.group]}</div>`; };
+  $("flist").innerHTML = rows.length ? rows.map((f) => `${head(f)}<div class="box" style="margin:8px 0">
       <div class="title">${esc(f.title)}</div>
       <div class="meta">${esc(f.company || "")}${f.location ? " · " + esc(f.location) : ""} · ${fmtDate(f.date_found)}</div>
       <div class="flags">Why: ${esc(f.reason)}</div>
@@ -326,15 +363,18 @@ async function openJob(id) {
   $("sheetInner").innerHTML = `
     <button class="back" id="back">‹ Back</button>
     <h2>${esc(j.title)}</h2>
-    <div class="meta">${esc(j.company)}${j.location ? " · " + esc(j.location) : ""}</div>
-    <div>${j.match_score != null ? `<span class="pill">${j.match_score} · ${esc(TIER[j.fit_tier] || "")}</span>` : `<span class="pill">Not scored yet</span>`}
+    <div class="meta">${esc(j.company)}${j.location ? " · " + placeWithDrive(j) : ""}</div>
+    <div>${j.stars != null ? `<span class="pill">⭐ ${j.stars}/5</span>` : `<span class="pill">Not scored yet</span>`}
+      ${j.degree_fit && DEGREE_LABEL[j.degree_fit] ? `<span class="pill">${DEGREE_LABEL[j.degree_fit]}</span>` : ""}
       ${j.priority === "apply_today" ? `<span class="pill hot">🔥 Apply today</span>` : j.priority === "closing_soon" ? `<span class="pill soon">⏳ Closing soon</span>` : ""}
       ${j.deadline ? `<span class="pill">Closes ${fmtDate(j.deadline)}</span>` : ""}
       ${j.date_posted ? `<span class="pill">Posted ${fmtDate(j.date_posted)}</span>` : ""}
       <span class="pill">Found ${fmtDate(j.date_found)}</span></div>
     ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Open the advert ↗</a>` : ""}
 
+    ${j.missing ? `<div class="box"><h3>What's missing for 5/5</h3><div>${esc(j.missing)}</div></div>` : ""}
     ${j.summary ? `<div class="box"><h3>Summary</h3><div>${esc(j.summary)}</div></div>` : ""}
+    ${j.drive_minutes != null ? `<div class="meta">🚗 About ${esc(driveLabel(j.drive_miles, j.drive_minutes))} from Oldham to ${esc(j.drive_place)} (no traffic, so allow longer at rush hour)</div>` : ""}
 
     <div class="box"><h3>Red flag check</h3>
       ${flags.length ? flags.map((f) => `<div class="flag"><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span>${esc(f.category.replace("_", " "))}: <b>${esc(f.detail)}</b>
@@ -385,7 +425,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   $("moreView").classList.toggle("hidden", v !== "more");
   $("viewTitle").textContent = { jobs: "Jobs", filtered: "Filtered out", more: "More" }[v];
   if (v === "jobs") renderJobs();
-  if (v === "filtered") $("subline").textContent = `${filtered.length} roles the rules left out · tap Restore to score one`;
+  if (v === "filtered") $("subline").textContent = `${filtered.length} left out · grouped by reason · cleared after 30 days`;
   if (v === "more") $("subline").textContent = "Settings";
   window.scrollTo(0, 0);
 });
